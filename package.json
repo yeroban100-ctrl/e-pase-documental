@@ -1,0 +1,33 @@
+{
+  "name": "pase-documental-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --webpack",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint app components lib proxy.js tests",
+    "test": "node --test tests/*.test.mjs",
+    "db:migrate": "node scripts/migrate.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "latest",
+    "@napi-rs/canvas": "latest",
+    "@vercel/blob": "latest",
+    "drizzle-orm": "latest",
+    "next": "16.3.5",
+    "ollama": "latest",
+    "pdf-parse": "latest",
+    "pdfjs-dist": "latest",
+    "pizzip": "^3.2.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "drizzle-kit": "latest",
+    "eslint": "^9.39.1",
+    "eslint-config-next": "16.3.5"
+  }
+}

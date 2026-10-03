@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Automatización de procesos — HUD limpio</title>
+  <desc id="desc">Versión limpia del HUD con anillos vectoriales modulares y un icono de automatización centrado.</desc>
+  <defs>
+    <linearGradient id="accent" x1="88" y1="66" x2="420" y2="452" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#75ded0" />
+      <stop offset=".55" stop-color="#5bcbbb" />
+      <stop offset="1" stop-color="#42b4a7" />
+    </linearGradient>
+    <radialGradient id="core" cx="48%" cy="43%" r="68%">
+      <stop stop-color="#4b9a83" />
+      <stop offset="1" stop-color="#347461" />
+    </radialGradient>
+    <filter id="png-a-blanco" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0" />
+    </filter>
+  </defs>
+  <g inkscape:groupmode="layer" inkscape:label="01 anillo exterior" id="capa-anillo-exterior" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M197 58Q256 46 315 58L309 29Q256 17 203 29Z" fill="url(#accent)" opacity=".86" stroke="none" />
+    <path d="M28 239L58 232Q50 256 58 302L29 295Q22 266 28 239Z" fill="url(#accent)" opacity=".86" stroke="none" />
+    <path d="M197 454Q256 466 315 454L309 483Q256 495 203 483Z" fill="url(#accent)" opacity=".86" stroke="none" />
+    <circle cx="256" cy="256" r="194" stroke="#315f56" stroke-width="14" opacity=".14" />
+    <path d="M414.90 144.73A194 194 0 1 1 367.28 97.09" stroke="url(#accent)" stroke-width="4" opacity=".92" />
+  </g>
+  <g inkscape:groupmode="layer" inkscape:label="02 escalas radiales" id="capa-escalas-radiales" fill="none" stroke-linecap="round">
+    <path d="M444.00 256.00L436.00 256.00M442.39 280.54L434.46 279.49M437.59 304.66L429.87 302.59M429.69 327.94L422.30 324.88M418.81 350.00L411.88 346.00M405.15 370.45L398.80 365.58M388.94 388.94L383.28 383.28M370.45 405.15L365.58 398.80M350.00 418.81L346.00 411.88M327.94 429.69L324.88 422.30M304.66 437.59L302.59 429.87M280.54 442.39L279.49 434.46M256.00 444.00L256.00 436.00M231.46 442.39L232.51 434.46M207.34 437.59L209.41 429.87M184.06 429.69L187.12 422.30M162.00 418.81L166.00 411.88M141.55 405.15L146.42 398.80M123.06 388.94L128.72 383.28M106.85 370.45L113.20 365.58M93.19 350.00L100.12 346.00M82.31 327.94L89.70 324.88M74.41 304.66L82.13 302.59M69.61 280.54L77.54 279.49M68.00 256.00L76.00 256.00M69.61 231.46L77.54 232.51M74.41 207.34L82.13 209.41M82.31 184.06L89.70 187.12M93.19 162.00L100.12 166.00M106.85 141.55L113.20 146.42M123.06 123.06L128.72 128.72M141.55 106.85L146.42 113.20M162.00 93.19L166.00 100.12M184.06 82.31L187.12 89.70M207.34 74.41L209.41 82.13M231.46 69.61L232.51 77.54M256.00 68.00L256.00 76.00M280.54 69.61L279.49 77.54M304.66 74.41L302.59 82.13M327.94 82.31L324.88 89.70M350.00 93.19L346.00 100.12M370.45 106.85L365.58 113.20M388.94 123.06L383.28 128.72M405.15 141.55L398.80 146.42M418.81 162.00L411.88 166.00M429.69 184.06L422.30 187.12M437.59 207.34L429.87 209.41M442.39 231.46L434.46 232.51" stroke="#76ded1" stroke-width="3.2" opacity=".70" />
+    <path d="M407.00 256.00L394.00 256.00M401.85 295.08L389.30 291.72M386.77 331.50L375.51 325.00M362.77 362.77L353.58 353.58M331.50 386.77L325.00 375.51M295.08 401.85L291.72 389.30M256.00 407.00L256.00 394.00M216.92 401.85L220.28 389.30M180.50 386.77L187.00 375.51M149.23 362.77L158.42 353.58M125.23 331.50L136.49 325.00M110.15 295.08L122.70 291.72M105.00 256.00L118.00 256.00M110.15 216.92L122.70 220.28M125.23 180.50L136.49 187.00M149.23 149.23L158.42 158.42M180.50 125.23L187.00 136.49M216.92 110.15L220.28 122.70M256.00 105.00L256.00 118.00M295.08 110.15L291.72 122.70M331.50 125.23L325.00 136.49M362.77 149.23L353.58 158.42M386.77 180.50L375.51 187.00M401.85 216.92L389.30 220.28" stroke="#86e7dc" stroke-width="1.8" opacity=".20" />
+  </g>
+  <g inkscape:groupmode="layer" inkscape:label="03 anillo segmentado" id="capa-anillo-segmentado" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="256" cy="256" r="184" stroke="url(#accent)" stroke-width="4" opacity=".82" />
+    <circle cx="256" cy="256" r="166" stroke="#397967" stroke-width="27" opacity=".38" />
+    <circle cx="256" cy="256" r="166" stroke="url(#accent)" stroke-width="21" stroke-linecap="butt" stroke-dasharray="195 28 126 22 160 34 220 26 170 62" stroke-dashoffset="-24" opacity=".76" />
+    <path d="M435.00 256.00L410.00 256.00M421.37 324.50L398.28 314.93M382.57 382.57L364.89 364.89M324.50 421.37L314.93 398.28M256.00 435.00L256.00 410.00M187.50 421.37L197.07 398.28M129.43 382.57L147.11 364.89M90.63 324.50L113.72 314.93M77.00 256.00L102.00 256.00M90.63 187.50L113.72 197.07M129.43 129.43L147.11 147.11M187.50 90.63L197.07 113.72M256.00 77.00L256.00 102.00M324.50 90.63L314.93 113.72M382.57 129.43L364.89 147.11M421.37 187.50L398.28 197.07" stroke="#86e7dc" stroke-width="2" opacity=".30" />
+    <path d="M382.44 329A146 146 0 0 1 129.56 329" stroke="#5bcbbb" stroke-width="16" stroke-linecap="butt" opacity=".66" />
+  </g>
+  <g inkscape:groupmode="layer" inkscape:label="04 nucleo interior" id="capa-nucleo-interior" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="256" cy="256" r="139" stroke="#2d6b5a" stroke-width="13" opacity=".52" />
+    <circle cx="256" cy="256" r="127" stroke="url(#accent)" stroke-width="9" opacity=".86" />
+    <circle cx="256" cy="256" r="116" fill="url(#core)" stroke="#5fcabb" stroke-width="3" />
+  </g>
+  <g transform="translate(256 256) scale(.78) translate(-256 -256)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#f1fffb" stroke-width="10">
+      <rect x="158" y="178" width="193" height="119" rx="12" />
+      <path d="M158 216h193" />
+      <path d="M183 197h1M204 197h1M225 197h1" stroke-width="13" />
+      <path d="M188 252h61c15 0 27 12 27 27v7M258 268l19 19 20-19" />
+    </g>
+    <g transform="translate(315 316)">
+      <g fill="#f1fffb" stroke="none">
+        <rect x="-9" y="-72" width="18" height="34" rx="5" />
+        <rect x="-9" y="-72" width="18" height="34" rx="5" transform="rotate(45)" />
+        <rect x="-9" y="-72" width="18" height="34" rx="5" transform="rotate(90)" />
+        <rect x="-9" y="-72" width="18" height="34" rx="5" transform="rotate(135)" />
+        <rect x="-9" y="-72" width="18" height="34" rx="5" transform="rotate(180)" />
+        <rect x="-9" y="-72" width="18" height="34" rx="5" transform="rotate(225)" />
+        <rect x="-9" y="-72" width="18" height="34" rx="5" transform="rotate(270)" />
+        <rect x="-9" y="-72" width="18" height="34" rx="5" transform="rotate(315)" />
+      </g>
+      <circle r="51" fill="url(#core)" stroke="#f1fffb" stroke-width="15" />
+      <circle r="23" fill="url(#core)" stroke="#f1fffb" stroke-width="10" />
+    </g>
+    <path d="M82 256h19M411 256h19M256 82v19M256 411v19" stroke="#75ded0" stroke-width="7" opacity=".76" />
+  </g>
+</svg>

@@ -1,0 +1,6 @@
+{
+  "functions": {
+    "app/api/documents/[id]/analyze/route.js": { "maxDuration": 300, "memory": 1024 },
+    "app/api/cases/[id]/chat/route.js": { "maxDuration": 300, "memory": 1024 }
+  }
+}

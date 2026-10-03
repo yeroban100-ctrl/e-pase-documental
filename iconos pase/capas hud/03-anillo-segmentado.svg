@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Capa 3: anillo medio segmentado</title>
+  <defs>
+    <linearGradient id="accent" x1="88" y1="66" x2="420" y2="452" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#75ded0"/>
+      <stop offset=".55" stop-color="#5bcbbb"/>
+      <stop offset="1" stop-color="#42b4a7"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linejoin="round">
+    <circle cx="256" cy="256" r="184" stroke="url(#accent)" stroke-width="4" opacity=".82"/>
+    <circle cx="256" cy="256" r="166" stroke="#397967" stroke-width="27" opacity=".38"/>
+    <circle cx="256" cy="256" r="166" stroke="url(#accent)" stroke-width="21" stroke-linecap="butt" stroke-dasharray="195 28 126 22 160 34 220 26 170 62" stroke-dashoffset="-24" opacity=".76"/>
+    <path d="M435.00 256.00L410.00 256.00M421.37 324.50L398.28 314.93M382.57 382.57L364.89 364.89M324.50 421.37L314.93 398.28M256.00 435.00L256.00 410.00M187.50 421.37L197.07 398.28M129.43 382.57L147.11 364.89M90.63 324.50L113.72 314.93M77.00 256.00L102.00 256.00M90.63 187.50L113.72 197.07M129.43 129.43L147.11 147.11M187.50 90.63L197.07 113.72M256.00 77.00L256.00 102.00M324.50 90.63L314.93 113.72M382.57 129.43L364.89 147.11M421.37 187.50L398.28 197.07" stroke="#86e7dc" stroke-width="2" opacity=".30"/>
+    <path d="M382.44 329A146 146 0 0 1 129.56 329" stroke="#5bcbbb" stroke-width="16" stroke-linecap="butt" opacity=".66"/>
+  </g>
+</svg>

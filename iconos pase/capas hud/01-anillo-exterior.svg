@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Capa 1: anillo perimetral limpio</title>
+  <desc id="desc">Un único arco exterior turquesa abierto en el cuadrante superior derecho, con pestañas superior, izquierda e inferior.</desc>
+  <defs>
+    <linearGradient id="accent" x1="86" y1="70" x2="424" y2="450" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#73ddd0"/>
+      <stop offset=".58" stop-color="#5bcbbb"/>
+      <stop offset="1" stop-color="#42b4a7"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M197 58Q256 46 315 58L309 29Q256 17 203 29Z" fill="url(#accent)" opacity=".86" stroke="none"/>
+    <path d="M28 239L58 232Q50 256 58 302L29 295Q22 266 28 239Z" fill="url(#accent)" opacity=".86" stroke="none"/>
+    <path d="M197 454Q256 466 315 454L309 483Q256 495 203 483Z" fill="url(#accent)" opacity=".86" stroke="none"/>
+    <circle cx="256" cy="256" r="194" stroke="#315f56" stroke-width="14" opacity=".14"/>
+    <path d="M414.90 144.73A194 194 0 1 1 367.28 97.09" stroke="url(#accent)" stroke-width="4" opacity=".92"/>
+  </g>
+</svg>

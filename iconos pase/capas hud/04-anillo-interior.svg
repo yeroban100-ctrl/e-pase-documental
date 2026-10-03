@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Capa 4: núcleo y anillos interiores</title>
+  <defs>
+    <linearGradient id="accent" x1="88" y1="66" x2="420" y2="452" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#75ded0"/>
+      <stop offset="1" stop-color="#42b4a7"/>
+    </linearGradient>
+    <radialGradient id="core" cx="48%" cy="43%" r="68%">
+      <stop stop-color="#4b9a83"/>
+      <stop offset="1" stop-color="#347461"/>
+    </radialGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="256" cy="256" r="139" stroke="#2d6b5a" stroke-width="13" opacity=".52"/>
+    <circle cx="256" cy="256" r="127" stroke="url(#accent)" stroke-width="9" opacity=".86"/>
+    <circle cx="256" cy="256" r="116" fill="url(#core)" stroke="#5fcabb" stroke-width="3"/>
+  </g>
+</svg>
