@@ -6,6 +6,11 @@ import { buildAutomaticCaseTitle, isAutomaticCaseTitle } from '../lib/case-title
 import { extractSatCode, parseSatInfractionHtml } from '../lib/sat-infracciones.js';
 import { getOfficialDocumentFilenames } from '../lib/word-template.js';
 
+const chincherosCatalog = [
+  { department: 'APURIMAC', province: 'CHINCHEROS', district: 'ANCO-HUALLO', ubigeo: '030602' },
+  { department: 'APURIMAC', province: 'CHINCHEROS', district: 'CHINCHEROS', ubigeo: '030601' },
+];
+
 test('normaliza fechas peruanas al formato ISO', () => {
   assert.equal(normalizeDateValue('15/09/2026'), '2026-09-15');
   assert.equal(normalizeDateValue('2026-09-15'), '2026-09-15');
@@ -27,6 +32,28 @@ test('normaliza placas transcritas con espacios', () => {
     { fieldKey: 'placa', value: 'A U M 7 2 8', confidence: .9, sources: [{ documentId: 'doc-1', page: 1 }] },
   ]);
   assert.equal(fields.find((field) => field.fieldKey === 'placa').value, 'AUM728');
+});
+
+test('corrige variantes OCR de distrito contra UBIGEO y conserva la evidencia', () => {
+  const [field] = normalizeExtractedPaseFields([
+    { fieldKey: 'distrito', value: 'ANCO - HULLO', confidence: .9 },
+    { fieldKey: 'provincia', value: 'CHINCHEROS', confidence: .95 },
+    { fieldKey: 'departamento', value: 'APURIMAC', confidence: .95 },
+  ], chincherosCatalog);
+  assert.equal(field.value, 'ANCO-HUALLO');
+  assert.equal(field.sourceType, 'catalog_normalized');
+  assert.equal(field.verificationRequired, false);
+});
+
+test('no confirma una ubicación que no existe en el catálogo', () => {
+  const [field] = normalizeExtractedPaseFields([
+    { fieldKey: 'distrito', value: 'ANCO - HULLOX', confidence: .95 },
+    { fieldKey: 'provincia', value: 'CHINCHEROS', confidence: .95 },
+    { fieldKey: 'departamento', value: 'APURIMAC', confidence: .95 },
+  ], chincherosCatalog);
+  assert.equal(field.value, 'ANCO - HULLOX');
+  assert.equal(field.verificationRequired, true);
+  assert.equal(field.verificationReason, 'ubicacion_no_en_catalogo');
 });
 
 test('combina nombre e infracción separados y conserva fuentes', () => {

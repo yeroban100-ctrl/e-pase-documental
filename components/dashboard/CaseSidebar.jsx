@@ -162,7 +162,6 @@ export function CaseSidebar({
       )}
       <div className="section-heading">
         <div><h1 className="section-title-inline">Registro de expedientes</h1></div>
-        <span className="count-badge">{cases.length}</span>
       </div>
       <div className="case-create-actions">
         <button className="button primary new-case-button" type="button" onClick={onCreate} disabled={uploading}><Icon name="plus" /> Nuevo expediente</button>

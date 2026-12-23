@@ -110,20 +110,37 @@ function auditDetail(event) {
   return '';
 }
 
-function ProposalActions({ proposal, onResolve, placement = 'bottom' }) {
+function ProposalActions({ proposal, onResolve, onAccept, canAccept, placement = 'bottom' }) {
   return (
     <div className={`proposal-actions ${placement === 'top' ? 'proposal-actions-top' : ''}`}>
       <button className="button secondary compact" type="button" onClick={() => onResolve(proposal, false)}>Rechazar</button>
-      <button className="button success compact" type="button" onClick={() => onResolve(proposal, true)}>Aceptar cambio</button>
+      <button className="button success compact" type="button" disabled={!canAccept} onClick={onAccept}>Aplicar seleccionados</button>
     </div>
   );
 }
 
 function ProposalCard({ proposal, fieldsByKey, onResolve, onOpenSource }) {
   const proposedFields = proposal.payload?.fields || [];
+  const [selectedKeys, setSelectedKeys] = useState(() => proposedFields.filter((field) => !field.verificationRequired).map((field) => field.fieldKey));
+  const [fieldEdits, setFieldEdits] = useState({});
+
+  function toggleField(fieldKey) {
+    setSelectedKeys((current) => current.includes(fieldKey) ? current.filter((key) => key !== fieldKey) : [...current, fieldKey]);
+  }
+
+  function acceptSelected() {
+    const uncertain = proposedFields.filter((field) => selectedKeys.includes(field.fieldKey) && field.verificationRequired);
+    onResolve(proposal, true, {
+      selectedFieldKeys: selectedKeys,
+      confirmedFieldKeys: uncertain.map((field) => field.fieldKey),
+      fieldOverrides: Object.fromEntries(uncertain.map((field) => [field.fieldKey, fieldEdits[field.fieldKey] ?? fieldValue(field.value)])),
+    });
+  }
+
   return (
     <article className="proposal-card">
-      <header><div><span className="proposal-kicker">Propuesta pendiente</span><h3>{`${proposedFields.length} campo${proposedFields.length === 1 ? '' : 's'} por revisar`}</h3></div><div className="proposal-header-meta"><time>{new Date(proposal.createdAt).toLocaleDateString('es-PE')}</time><ProposalActions proposal={proposal} onResolve={onResolve} placement="top" /></div></header>
+      <header><div><span className="proposal-kicker">Propuesta pendiente</span><h3>{`${proposedFields.length} campo${proposedFields.length === 1 ? '' : 's'} por revisar`}</h3></div><div className="proposal-header-meta"><time>{new Date(proposal.createdAt).toLocaleDateString('es-PE')}</time><ProposalActions proposal={proposal} onResolve={onResolve} onAccept={acceptSelected} canAccept={selectedKeys.length > 0} placement="top" /></div></header>
+      {proposedFields.some((field) => field.verificationRequired) && <p className="proposal-review-hint">Los campos dudosos no se aplicarán hasta que los cotejes con la papeleta y los selecciones.</p>}
       <div className="proposal-changes">{proposedFields.map((field) => {
           const current = fieldsByKey[field.fieldKey];
           const source = field.sources?.[0];
@@ -131,12 +148,41 @@ function ProposalCard({ proposal, fieldsByKey, onResolve, onOpenSource }) {
             <div className="proposal-change" key={field.fieldKey}>
               <strong>{field.label || field.fieldKey}{field.derivedFrom && <em className="proposal-derived">Derivado de {field.derivedFrom.toUpperCase()}</em>}</strong>
               <div><span><small>Valor actual</small>{fieldValue(current?.value) || 'Sin completar'}</span><i>→</i><span className="proposed"><small>Valor propuesto</small>{fieldValue(field.value)}</span></div>
-              <footer><b>{Math.round((field.confidence || 0) * 100)}% confianza</b>{field.verificationRequired && <em className="proposal-verification-warning" title="El OCR visual y textual no coinciden o la confianza es baja.">Requiere verificación</em>}<SourceButton source={source} onOpenSource={onOpenSource} /></footer>
+              <footer><b>{Math.round((field.confidence || 0) * 100)}% confianza</b>{field.verificationRequired && <em className="proposal-verification-warning" title={field.verificationReason || 'La lectura requiere cotejo visual.'}>Requiere verificación</em>}<SourceButton source={source} onOpenSource={onOpenSource} /></footer>
+              {field.verificationRequired && <>
+                {field.alternatives?.length > 0 && <small className="proposal-alternatives">Otras lecturas: {field.alternatives.map((item) => fieldValue(item.value)).join(' · ')}</small>}
+                <label className="proposal-correction">Valor cotejado con la papeleta<input type="text" value={fieldEdits[field.fieldKey] ?? fieldValue(field.value)} onChange={(event) => setFieldEdits((current) => ({ ...current, [field.fieldKey]: event.target.value }))} /></label>
+              </>}
+              <label className="proposal-field-selection"><input type="checkbox" checked={selectedKeys.includes(field.fieldKey)} onChange={() => toggleField(field.fieldKey)} />{field.verificationRequired ? 'He cotejado este dato con la papeleta; aplicarlo' : 'Aplicar este campo'}</label>
             </div>
           );
         })}</div>
-      <ProposalActions proposal={proposal} onResolve={onResolve} />
+      <ProposalActions proposal={proposal} onResolve={onResolve} onAccept={acceptSelected} canAccept={selectedKeys.length > 0} />
     </article>
+  );
+}
+
+function FieldCard({ field, fieldsByKey, ubigeoCatalog, savingFields, onFieldChange, onSaveField, onOpenSource }) {
+  const valid = isFieldValid(field);
+  const lowConfidence = field.confidence != null && Number(field.confidence) < .88;
+  const needsReview = !valid || lowConfidence;
+  return (
+    <label className={`pase-field ${valid ? 'complete' : 'missing'} ${needsReview ? 'requires-review' : ''}`} key={field.id}>
+      <span className="field-label">{field.label}{savingFields.includes(field.id) && <small>Guardando…</small>}<span className={`field-status ${needsReview ? 'review' : valid ? 'valid' : 'invalid'}`} role="img" aria-label={needsReview ? `${field.label}: requiere revisión` : `${field.label}: confirmado`} title={needsReview ? 'Campo que requiere revisión' : 'Campo confirmado'}><Icon name={needsReview ? 'alert' : 'check'} size={13} /></span></span>
+      {GEO_KEYS.has(field.fieldKey) ? (
+        <GeographyInput
+          field={field}
+          value={fieldValue(field.value)}
+          fieldsByKey={fieldsByKey}
+          catalog={ubigeoCatalog}
+          onChange={(value) => onFieldChange(field.id, value)}
+          onBlur={() => onSaveField(field)}
+        />
+      ) : (
+        <input type={field.fieldType === 'date' ? 'date' : 'text'} value={fieldValue(field.value)} maxLength={field.fieldKey === 'infraccion' ? 4 : undefined} pattern={field.fieldKey === 'infraccion' ? '[LMG]-[0-9]{2}' : undefined} title={field.fieldKey === 'infraccion' ? 'Usa el formato L-00, M-00 o G-00' : undefined} placeholder={field.fieldKey === 'infraccion' ? 'Ej. G-12' : undefined} onChange={(event) => onFieldChange(field.id, event.target.value)} onBlur={() => onSaveField(field)} />
+      )}
+      <footer><span className={needsReview ? 'field-note attention' : 'field-note'}>{needsReview ? (!valid ? 'falta completar' : 'revisar dato') : 'correcto'}</span>{field.confidence != null && <b className={lowConfidence ? 'low-confidence' : ''}>{Math.round(field.confidence * 100)}%</b>}<SourceButton source={field.sources?.[0]} onOpenSource={onOpenSource} /></footer>
+    </label>
   );
 }
 
@@ -173,6 +219,7 @@ export function ReviewPanel({ detail, activeTab, onTabChange, onFieldChange, onS
   const fieldsByKey = useMemo(() => Object.fromEntries(fields.map((field) => [field.fieldKey, field])), [fields]);
   const pending = detail?.proposals?.filter((proposal) => proposal.status === 'pending') || [];
   const completed = fields.filter(isFieldValid).length;
+  const attentionCount = fields.filter((field) => !isFieldValid(field) || (field.confidence != null && Number(field.confidence) < .88)).length;
   const fieldsSaving = savingFields.length > 0;
   const missingFor = (type) => requirements[type].filter((key) => !isFieldValid(fieldsByKey[key]));
   const allMissing = [...new Set(Object.values(requirements).flat())].filter((key) => !isFieldValid(fieldsByKey[key]));
@@ -183,6 +230,9 @@ export function ReviewPanel({ detail, activeTab, onTabChange, onFieldChange, onS
     const dateMatches = !auditDate || String(event.createdAt || '').slice(0, 10) === auditDate;
     return actionMatches && dateMatches;
   }), [auditAction, auditDate, auditEvents]);
+  const generatedDocuments = detail?.generatedDocuments || [];
+  const currentDocuments = generatedDocuments.filter((document) => document.isCurrent !== false && document.hasBinary);
+  const latestDocument = [...generatedDocuments].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
 
   function exportAudit() {
     const header = ['Fecha', 'Actor', 'Acción', 'Resumen', 'Detalle'];
@@ -217,7 +267,7 @@ export function ReviewPanel({ detail, activeTab, onTabChange, onFieldChange, onS
     <aside className="workspace-panel review-panel" aria-label="Revisión PASE">
       <header className="review-header">
         <div><h1 className="review-title-inline">Ficha de trámite - PASE</h1></div><strong>{completed} de {PASE_FIELDS.length} campos completos</strong>
-        <div className={`completion-bar ${completed === PASE_FIELDS.length ? 'complete' : 'incomplete'}`} role="progressbar" aria-valuemin="0" aria-valuemax={PASE_FIELDS.length} aria-valuenow={completed} aria-label={`${completed} de ${PASE_FIELDS.length} campos completos`}><i style={{ width: `${(completed / PASE_FIELDS.length) * 100}%` }} /></div>
+        <div className={`completion-bar ${completed === PASE_FIELDS.length ? 'complete' : 'incomplete'}`} role="progressbar" aria-valuemin="0" aria-valuemax={PASE_FIELDS.length} aria-valuenow={completed} aria-label={`${completed} de ${PASE_FIELDS.length} campos completos`}><i style={{ transform: `scaleX(${completed / PASE_FIELDS.length})` }} /></div>
       </header>
       <nav className="review-tabs" aria-label="Secciones de revisión">
         <button className={activeTab === 'data' ? 'active' : ''} type="button" onClick={() => onTabChange('data')}>Datos</button>
@@ -230,34 +280,26 @@ export function ReviewPanel({ detail, activeTab, onTabChange, onFieldChange, onS
       <div className="review-scroll" ref={reviewScrollRef}>
         {activeTab === 'data' && (
           <>
-            {pending[0] && <ProposalCard proposal={pending[0]} fieldsByKey={fieldsByKey} onResolve={onResolveProposal} onOpenSource={onOpenSource} />}
-            <div className="field-grid">{fields.map((field) => (
-              <label className={`pase-field ${isFieldValid(field) ? 'complete' : 'missing'}`} key={field.id}>
-                <span className="field-label">{field.label}{savingFields.includes(field.id) && <small>Guardando…</small>}<span className={`field-status ${isFieldValid(field) ? 'valid' : 'invalid'}`} role="img" aria-label={isFieldValid(field) ? `${field.label}: completo` : `${field.label}: pendiente o inválido`} title={isFieldValid(field) ? 'Campo completo' : 'Campo pendiente o inválido'}><Icon name={isFieldValid(field) ? 'check' : 'alert'} size={13} /></span></span>
-                {GEO_KEYS.has(field.fieldKey) ? (
-                  <GeographyInput
-                    field={field}
-                    value={fieldValue(field.value)}
-                    fieldsByKey={fieldsByKey}
-                    catalog={ubigeoCatalog}
-                    onChange={(value) => onFieldChange(field.id, value)}
-                    onBlur={() => onSaveField(field)}
-                  />
-                ) : (
-                  <input type={field.fieldType === 'date' ? 'date' : 'text'} value={fieldValue(field.value)} maxLength={field.fieldKey === 'infraccion' ? 4 : undefined} pattern={field.fieldKey === 'infraccion' ? '[LMG]-[0-9]{2}' : undefined} title={field.fieldKey === 'infraccion' ? 'Usa el formato L-00, M-00 o G-00' : undefined} placeholder={field.fieldKey === 'infraccion' ? 'Ej. G-12' : undefined} onChange={(event) => onFieldChange(field.id, event.target.value)} onBlur={() => onSaveField(field)} />
-                )}
-                <footer>{field.confidence == null ? <em>{GEO_KEYS.has(field.fieldKey) && ubigeoCatalog.length ? 'Catálogo Perú' : 'Edición manual'}</em> : <b>{Math.round(field.confidence * 100)}%</b>}<SourceButton source={field.sources?.[0]} onOpenSource={onOpenSource} /></footer>
-              </label>
-            ))}</div>
+            {pending[0] && <ProposalCard key={pending[0].id} proposal={pending[0]} fieldsByKey={fieldsByKey} onResolve={onResolveProposal} onOpenSource={onOpenSource} />}
+            <section className="field-group unified-fields">
+<header><div><h2>DATOS DEL EXPEDIENTE</h2></div>{attentionCount > 0 && <small className="compact-fields-alert" role="status">{attentionCount} por completar o revisar</small>}</header>
+              <div className="field-grid">{fields.map((field) => <FieldCard key={field.id} field={field} fieldsByKey={fieldsByKey} ubigeoCatalog={ubigeoCatalog} savingFields={savingFields} onFieldChange={onFieldChange} onSaveField={onSaveField} onOpenSource={onOpenSource} />)}</div>
+            </section>
           </>
         )}
 
         {activeTab === 'proposals' && <div className="proposal-list">{pending.map((proposal) => <ProposalCard key={proposal.id} proposal={proposal} fieldsByKey={fieldsByKey} onResolve={onResolveProposal} onOpenSource={onOpenSource} />)}{!pending.length && <div className="large-empty"><span><Icon name="check" /></span><h2>Todo revisado</h2><p>No hay propuestas pendientes para este expediente.</p></div>}</div>}
 
-        {activeTab === 'documents' && <div className="generated-list"><h2>Historial de generación</h2>{detail?.generatedDocuments?.map((document) => {
+        {activeTab === 'documents' && <div className="generated-list">
+          <section className={`document-version-summary ${documentsStale ? 'stale' : currentDocuments.length ? 'current' : 'empty'}`} aria-label="Estado de versiones documentales">
+            <span className="document-version-icon"><Icon name={documentsStale ? 'alert' : currentDocuments.length ? 'check' : 'file'} size={14} /></span>
+            <div><strong>{documentsStale ? 'Datos modificados' : currentDocuments.length ? 'Documentos vigentes' : 'Aún sin documentos generados'}</strong><small>{documentsStale ? 'Las vistas previas y descargas requieren regeneración.' : currentDocuments.length ? `${currentDocuments.length} archivo${currentDocuments.length === 1 ? '' : 's'} actualizado${currentDocuments.length === 1 ? '' : 's'}` : 'Completa la ficha para generar la primera versión.'}</small></div>
+            {latestDocument?.createdAt && <time title={new Date(latestDocument.createdAt).toLocaleString('es-PE')}>{new Date(latestDocument.createdAt).toLocaleDateString('es-PE')}</time>}
+          </section>
+          <h2>Historial de generación</h2>{detail?.generatedDocuments?.map((document) => {
           const format = document.format || (document.mimeType === 'application/pdf' ? 'pdf' : 'docx');
           return <article className={document.isCurrent === false ? 'stale' : ''} key={document.id}><span><Icon name="file" /></span><div><strong>{document.filename}</strong><small>{format.toUpperCase()} · {new Date(document.createdAt).toLocaleString('es-PE')}</small>{document.isCurrent === false && <small className="generated-stale">Desactualizado · Regenera los documentos</small>}</div>{document.hasBinary && document.isCurrent !== false ? <a className="generated-download" href={`/api/generated-documents/${document.id}?download=1`} download={document.filename} title={`Descargar ${document.filename}`} aria-label={`Descargar ${document.filename}`}><Icon name="download" size={14} /></a> : <small className="generated-unavailable">{document.isCurrent === false ? 'Requiere regeneración' : 'No disponible'}</small>}</article>;
-        })}{!detail?.generatedDocuments?.length && <div className="large-empty"><span><Icon name="file" /></span><h2>Sin documentos generados</h2><p>Completa la ficha y utiliza los botones inferiores.</p></div>}</div>}
+          })}{!detail?.generatedDocuments?.length && <div className="large-empty"><span><Icon name="file" /></span><h2>Sin documentos generados</h2><p>Completa la ficha y utiliza los botones inferiores.</p></div>}</div>}
 
         {activeTab === 'activity' && (
           <div className="audit-panel">

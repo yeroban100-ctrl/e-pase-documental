@@ -1,9 +1,26 @@
+import { createHash } from 'node:crypto';
+
 import { PERMISSIONS, requireAuth } from '@/lib/auth';
 import { chat, describeOllamaFailure, reasoningModel, visionText } from '@/lib/ollama';
 import { recordAudit } from '@/lib/audit';
 import { exec, id, now, query } from '@/lib/db';
-import { isValidInfringementCode, isValidPaseField, normalizeDateValue, normalizeExtractedPaseFields, normalizeInfringementCode } from '@/lib/pase';
+import { isValidInfringementCode, normalizeDateValue, normalizeExtractedPaseFields, normalizeInfringementCode } from '@/lib/pase';
+import {
+  CRITICAL_OCR_FIELDS,
+  OCR_MAX_VISION_CALLS,
+  OCR_PIPELINE_VERSION,
+  OCR_VISION_TIMEOUT_MS,
+  assessCriticalOcrField,
+  classifyOcrPage,
+  focusedVisionNeeds,
+  hasReliableCriticalFields,
+  isRetriableVisionError,
+  normalizeVisionPaseData,
+  parsePaseVisionResponse,
+  shouldRunReasoningExtraction,
+} from '@/lib/ocr-adaptive';
 import { getSatInfraction } from '@/lib/sat-infracciones';
+import { fieldSchema } from '@/lib/schemas';
 import { getPeruUbigeoCatalog } from '@/lib/ubigeo-server';
 import { enqueueJob, registerJobRunner } from '@/lib/job-queue';
 
@@ -12,6 +29,7 @@ export const maxDuration = 300;
 
 const BATCH_SIZE = 4;
 const MAX_PAGES = 50;
+const MAX_RENDER_EDGE = 2200;
 
 async function bytesFor(document) {
   if (document.storage_kind === 'sqlite') return Buffer.from(document.blob_data, 'base64');
@@ -38,74 +56,125 @@ async function pdfPage(pdf, pageNumber) {
   const page = await pdf.getPage(pageNumber);
   const content = await page.getTextContent();
   const text = content.items.map((item) => item.str).join(' ').replace(/\s+/g, ' ').trim();
-  // Render every page even when the PDF has a text layer. Native text can be
-  // stale or misaligned with handwritten marks, so the critical fields are
-  // always compared against the visual reading below.
-  const { createCanvas } = await import('@napi-rs/canvas');
-  const viewport = page.getViewport({ scale: 1.5 });
-  const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-  await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-  const imageBase64 = canvas.toBuffer('image/png').toString('base64');
-  return { pageNumber, text, imageBase64 };
+  // Un PDF con texto nativo suficiente no necesita rasterización. Se difiere
+  // hasta que la clasificación de la página realmente requiera visión.
+  return { pageNumber, text, async renderImage() {
+    const { createCanvas } = await import('@napi-rs/canvas');
+    const baseViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(2, MAX_RENDER_EDGE / Math.max(baseViewport.width, baseViewport.height));
+    const viewport = page.getViewport({ scale: Math.max(0.9, scale) });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    return canvas.toBuffer('image/png').toString('base64');
+  } };
 }
 
-async function analyzePage(document, page) {
-  let text = page.text;
-  let visualUsed = 0;
-  if (page.text.length < 80) {
-    text = await visionText(
-      page.imageBase64,
-      `Transcribe y describe esta página de ${document.name}. Devuelve texto fiel en español con nombres, fechas y números; no inventes.
-Esta es una papeleta con casillas y escritura manuscrita. Para la FECHA DE LA INFRACCIÓN, lee visualmente el círculo relleno de DÍA, MES y AÑO; no copies un número de una fila que no esté marcado. Para INFRACCIÓN, lee las casillas manuscritas Tipo y Código de la sección inferior izquierda: el tipo solo puede ser L, M o G y el código tiene exactamente dos dígitos.
-Transcribe también literalmente el N° Documento de Identidad (DNI de exactamente 8 dígitos) y el N° de Placa de Rodaje (conserva letras y números aunque estén separados por espacios).
-Al final incluye estas dos líneas, verificadas directamente contra la imagen (si no son legibles usa NO_LEGIBLE):
-FECHA_INFR_VISUAL: DD/MM/YYYY
-INFRACCION_VISUAL: G-28`,
-    );
-    visualUsed = 1;
-  }
-  let verification = '';
-  let dateVerification = '';
-  if (page.imageBase64 && /fecha|infracci[oó]n|c[oó]digo/i.test(text)) {
-    try {
-      verification = await visionText(
-        page.imageBase64,
-        `Verificación visual independiente de una papeleta peruana. No uses una transcripción previa ni infieras por la descripción. Observa únicamente: (1) los círculos rellenos de las casillas DÍA, MES y AÑO de FECHA DE LA INFRACCIÓN; (2) las casillas manuscritas Tipo y Código de INFRACCIÓN en la parte inferior izquierda. Devuelve exactamente JSON válido, sin markdown: {"fecha_infr":"DD/MM/YYYY","infraccion":"G-28"}. La infracción debe ser únicamente L-00, M-00 o G-00. Si un dato no se distingue, usa cadena vacía.`,
-      );
-    } catch {
-      // La transcripción principal sigue siendo utilizable si la verificación
-      // visual independiente no está disponible.
+async function imageQuality(imageBase64) {
+  try {
+    const { createCanvas, loadImage } = await import('@napi-rs/canvas');
+    const image = await loadImage(Buffer.from(imageBase64, 'base64'));
+    const canvas = createCanvas(Math.max(1, Math.min(160, image.width)), Math.max(1, Math.min(160, image.height)));
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let sum = 0;
+    let sumSquares = 0;
+    for (let index = 0; index < pixels.length; index += 16) {
+      const luminance = (pixels[index] * .2126) + (pixels[index + 1] * .7152) + (pixels[index + 2] * .0722);
+      sum += luminance;
+      sumSquares += luminance * luminance;
     }
-    if (/fecha/i.test(text)) {
-      try {
-        const focusedDateImage = await focusDateImage(page.imageBase64);
-        dateVerification = await visionText(
-          focusedDateImage,
-          'Este es un recorte ampliado de la cuadrícula FECHA DE LA INFRACCIÓN de una papeleta peruana. Lee únicamente los círculos completamente rellenos (puntos negros) de las columnas DÍA, MES y AÑO; los números impresos junto a cada fila son opciones, no la selección. No uses una transcripción previa ni infieras la fecha. Devuelve exactamente JSON válido, sin markdown, con esta forma: {"fecha_infr":"DD/MM/YYYY"}. Si algún dígito no se distingue usa cadena vacía.',
-        );
-      } catch {
-        // Si no se puede recortar la imagen, se conserva la verificación general.
+    const count = Math.max(1, Math.ceil(pixels.length / 16));
+    const contrast = Math.sqrt(Math.max(0, (sumSquares / count) - ((sum / count) ** 2)));
+    const effectiveEdge = Math.min(image.width, image.height);
+    const score = Math.min(1, (effectiveEdge >= 700 ? .45 : effectiveEdge >= 420 ? .3 : .1) + (contrast >= 18 ? .35 : contrast >= 10 ? .2 : .05) + .2);
+    return { width: image.width, height: image.height, contrast: Math.round(contrast), score };
+  } catch {
+    return { width: 0, height: 0, contrast: 0, score: 0 };
+  }
+}
+
+function createVisionBudget(meta) {
+  return {
+    get calls() { return meta.visionCalls; },
+    maxCalls: OCR_MAX_VISION_CALLS,
+    warn(message) { meta.warnings.push(message); },
+    consume() { meta.visionCalls += 1; },
+    recordDuration(milliseconds) { meta.stageMs.vision += milliseconds; },
+  };
+}
+
+async function callVision(imageBase64, prompt, budget, label) {
+  if (!imageBase64 || budget.calls >= budget.maxCalls) {
+    if (imageBase64) budget.warn(`Se alcanzó el límite de lecturas visuales antes de ${label}.`);
+    return '';
+  }
+  for (let attempt = 0; attempt < 2 && budget.calls < budget.maxCalls; attempt += 1) {
+    budget.consume();
+    const startedAt = Date.now();
+    let timeoutId;
+    try {
+      // El cliente de Ollama no expone AbortSignal para respuestas no stream.
+      // El límite evita bloquear la cola; cualquier respuesta tardía se ignora.
+      return await Promise.race([
+        visionText(imageBase64, prompt),
+        new Promise((_, reject) => { timeoutId = setTimeout(() => reject(Object.assign(new Error('vision_timeout'), { code: 'timeout' })), OCR_VISION_TIMEOUT_MS); }),
+      ]);
+    } catch (error) {
+      if (attempt === 1 || !isRetriableVisionError(error)) {
+        budget.warn(`No se pudo completar ${label}; se conserva la evidencia disponible.`);
+        return '';
       }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    } finally {
+      clearTimeout(timeoutId);
+      budget.recordDuration(Date.now() - startedAt);
     }
   }
-  let sensitiveMarkers = [];
-  // Los campos PASE están en la primera página de la papeleta; limitar la
-  // lectura enfocada evita multiplicar llamadas en anexos de varias páginas.
-  if (page.imageBase64 && page.pageNumber === 1) {
-    try {
-      sensitiveMarkers = await readSensitiveVisualFields(page.imageBase64);
-      visualUsed = 1;
-    } catch {
-      // La lectura textual queda disponible y el campo se marcará para
-      // verificación cuando no exista evidencia visual suficiente.
+  return '';
+}
+
+async function analyzePage(document, page, meta) {
+  const nativeStartedAt = Date.now();
+  const nativeFields = heuristicPaseFields(document, [{ content: page.text, page_number: page.pageNumber }], .92);
+  const hasReliableNativeCriticalFields = hasReliableCriticalFields(nativeFields);
+  let classification = classifyOcrPage({
+    textContent: page.text,
+    quality: { score: 1 },
+    pageNumber: page.pageNumber,
+    hasReliableNativeCriticalFields,
+  });
+  let imageBase64 = page.imageBase64 || '';
+  const additionalPasePageNeedsVisual = page.pageNumber > 1 && classification.hasPaseSignal && !classification.nativeText;
+  meta.stageMs.native += Date.now() - nativeStartedAt;
+  if (classification.needsVisual || additionalPasePageNeedsVisual || imageBase64) {
+    if (!imageBase64 && page.renderImage) {
+      const renderStartedAt = Date.now();
+      imageBase64 = await page.renderImage();
+      meta.stageMs.render += Date.now() - renderStartedAt;
     }
+    const qualityStartedAt = Date.now();
+    const quality = await imageQuality(imageBase64);
+    meta.stageMs.quality += Date.now() - qualityStartedAt;
+    if (quality.score < .55) meta.warnings.push(`La página ${page.pageNumber} tiene resolución o contraste insuficiente; coteja los campos propuestos con el original.`);
+    classification = classifyOcrPage({ textContent: page.text, quality, pageNumber: page.pageNumber, hasReliableNativeCriticalFields });
   }
-  const markers = [
-    ...sensitiveMarkers,
-    verification ? `\n\n[PASE_VISUAL_VERIFICATION]\n${verification}` : '',
-    dateVerification ? `\n\n[PASE_DATE_VERIFICATION]\n${dateVerification}` : '',
-  ].filter(Boolean).join('\n\n');
-  return { text: `${text || 'Sin texto legible.'}${markers}`, visualUsed };
+  meta.strategies.add(classification.strategy);
+  let text = page.text;
+  let markers = [];
+  const additionalVisual = page.pageNumber > 1 && classification.hasPaseSignal
+    && (!classification.nativeText || classification.lowQuality);
+  if ((classification.needsVisual || additionalVisual) && imageBase64) {
+    const visual = await readSensitiveVisualFields(imageBase64, createVisionBudget(meta));
+    markers = visual.markers;
+    meta.warnings.push(...visual.warnings);
+    if (!text && visual.transcription) text = visual.transcription;
+  }
+  return {
+    text: `${text || 'Sin texto legible.'}${markers.length ? `\n\n${markers.join('\n\n')}` : ''}`,
+    visualUsed: markers.length ? 1 : 0,
+    classification,
+  };
 }
 
 async function focusDateImage(imageBase64) {
@@ -123,61 +192,44 @@ async function focusRegionImage(imageBase64, region, scale = 2) {
   const sourceHeight = Math.min(height - sourceY, Math.round(height * region.height));
   const canvas = createCanvas(Math.max(1, sourceWidth * scale), Math.max(1, sourceHeight * scale));
   const context = canvas.getContext('2d');
-  context.imageSmoothingEnabled = false;
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = 'high';
   context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, sourceWidth * scale, sourceHeight * scale);
   return canvas.toBuffer('image/png').toString('base64');
 }
 
-async function readSensitiveVisualFields(imageBase64) {
-  if (!imageBase64) return [];
-  const primary = await visionText(
+async function readSensitiveVisualFields(imageBase64, budget) {
+  const warnings = [];
+  if (!imageBase64) return { markers: [], warnings };
+  const primary = await callVision(
     imageBase64,
-    'Analiza visualmente esta papeleta peruana. Devuelve únicamente JSON válido, sin markdown, con esta forma: {"dni":"","papeleta":"","placa":"","fecha_infr":"DD/MM/YYYY","infraccion":"G-28","confidence":{"dni":0.0,"papeleta":0.0,"placa":0.0,"fecha_infr":0.0,"infraccion":0.0}}. Lee solo lo que esté visible. DNI: exactamente 8 dígitos. Papeleta: solo dígitos. Placa: letras y números, sin espacios. Fecha: los círculos rellenos de día, mes y año de la cuadrícula FECHA DE LA INFRACCIÓN, no un número impreso cercano. Infracción: únicamente L-00, M-00 o G-00. Si un campo no se distingue, usa cadena vacía y confianza 0. No completes ni infieras datos.',
+    'Transcribe literalmente esta papeleta peruana. Devuelve solo JSON válido, sin markdown, con las 12 claves PASE: resol, ifi, nombre, dni, fecha_infr, papeleta, placa, distrito, provincia, departamento, domicilio, infraccion y confidence por clave (0 a 1). No reconstruyas letras o dígitos por contexto. RESOL e IFI deben quedar vacíos si no figuran. Conserva los espacios y tildes del nombre; DNI tiene 8 dígitos, papeleta solo dígitos, placa letras y números. Para infracción lee por separado el trazo de la letra y de los dos números, sin escoger un código porque figure en un catálogo. Si un valor no se distingue, usa cadena vacía y confianza 0.',
+    budget,
+    'la lectura visual general',
   );
-  const parseJson = (value) => {
-    const candidate = String(value || '').match(/\{[\s\S]*\}/)?.[0];
-    if (!candidate) return {};
-    try { return JSON.parse(candidate); } catch { return {}; }
-  };
-  const primaryData = parseJson(primary);
-  const normalizedPrimary = {
-    dni: String(primaryData.dni || '').replace(/\D/g, ''),
-    papeleta: String(primaryData.papeleta || '').replace(/\D/g, ''),
-    placa: String(primaryData.placa || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(),
-    fecha_infr: normalizeDateValue(primaryData.fecha_infr || ''),
-    infraccion: normalizeInfringementCode(primaryData.infraccion || ''),
-  };
-  const primaryConfidence = primaryData.confidence && typeof primaryData.confidence === 'object' ? primaryData.confidence : {};
-  const lowPrimaryConfidence = Object.keys(normalizedPrimary).some((key) => {
-    const score = Number(primaryConfidence[key]);
-    return !Number.isFinite(score) || score < .85;
-  });
-  const criticalOk = !lowPrimaryConfidence
-    && isValidPaseField('dni', normalizedPrimary.dni)
-    && /^\d{4,}$/.test(normalizedPrimary.papeleta)
-    && /^[A-Z0-9]{5,8}$/.test(normalizedPrimary.placa)
-    && isValidPaseField('fecha_infr', normalizedPrimary.fecha_infr)
-    && isValidInfringementCode(normalizedPrimary.infraccion);
-  const markers = [`[PASE_SENSITIVE_VISUAL]\n${JSON.stringify(normalizedPrimary)}`];
-  // A second, targeted reading is required when any critical value is absent
-  // or structurally invalid. The crop prompts prevent the model from copying
-  // a nearby printed number (the recurring source of date/code errors).
-  if (!criticalOk || !normalizedPrimary.fecha_infr || !normalizedPrimary.infraccion) {
-    const dateImage = await focusDateImage(imageBase64);
-    const dateRead = await visionText(dateImage, 'Lee únicamente los círculos rellenos de la cuadrícula FECHA DE LA INFRACCIÓN. Devuelve JSON válido y nada más: {"fecha_infr":"DD/MM/YYYY"}. Los números impresos son opciones, no la selección; si no se distingue, usa cadena vacía.');
-    markers.push(`[PASE_FOCUSED_DATE]\n${dateRead}`);
+  const parsed = parsePaseVisionResponse(primary);
+  if (!parsed.data) warnings.push('La lectura visual general no devolvió datos estructurados válidos; se intenta recuperar los campos focalizados.');
+  const primaryData = normalizeVisionPaseData(parsed.data || {});
+  const markers = parsed.data ? [`[PASE_SENSITIVE_VISUAL]\n${JSON.stringify(primaryData)}`] : [];
+  const needs = focusedVisionNeeds(primaryData);
+  // Nombre, placa y código requieren una segunda mirada incluso si la lectura
+  // general se declara segura: la autoconfianza del modelo no es una prueba.
+  if (budget.calls < budget.maxCalls) {
+    const read = await callVision(await focusRegionImage(imageBase64, { x: 0.03, y: 0.50, width: 0.55, height: 0.46 }, 2.5), 'Transcribe literalmente SOLO el código de infracción visible en este recorte. Compara el trazo inicial con L, M y G y distingue cada dígito; no elijas por plausibilidad legal. Devuelve JSON válido: {"infraccion":"","confidence":{"infraccion":0}}. Si no es legible, deja el valor vacío.', budget, 'el recorte de infracción');
+    const result = parsePaseVisionResponse(read);
+    if (result.data) markers.push(`[PASE_FOCUSED_INFRACTION]\n${JSON.stringify(normalizeVisionPaseData(result.data))}`);
   }
-  if (!criticalOk || !normalizedPrimary.infraccion) {
-    const infractionImage = await focusRegionImage(imageBase64, { x: 0.03, y: 0.50, width: 0.55, height: 0.46 }, 2.5);
-    const infractionRead = await visionText(infractionImage, 'Lee únicamente el tipo y código manuscrito de INFRACCIÓN. Devuelve JSON válido y nada más: {"infraccion":"G-28"}. Solo L-00, M-00 o G-00; si no se distingue, usa cadena vacía.');
-    markers.push(`[PASE_FOCUSED_INFRACTION]\n${infractionRead}`);
+  if (budget.calls < budget.maxCalls) {
+    const read = await callVision(await focusRegionImage(imageBase64, { x: 0.03, y: 0.25, width: 0.94, height: 0.53 }, 2), 'Transcribe literalmente SOLO nombre y apellidos, DNI, número de papeleta y placa de este recorte. Comprueba el primer carácter de la placa y las letras interiores del nombre. Conserva tildes y espacios del nombre. No completes caracteres por contexto. Devuelve JSON válido: {"nombre":"","dni":"","papeleta":"","placa":"","confidence":{"nombre":0,"dni":0,"papeleta":0,"placa":0}}. Si un campo no es legible, déjalo vacío.', budget, 'el recorte de identidad');
+    const result = parsePaseVisionResponse(read);
+    if (result.data) markers.push(`[PASE_FOCUSED_IDENTITY]\n${JSON.stringify(normalizeVisionPaseData(result.data))}`);
   }
-  if (!criticalOk || !normalizedPrimary.dni || !normalizedPrimary.papeleta || !normalizedPrimary.placa) {
-    const identityImage = await focusRegionImage(imageBase64, { x: 0.03, y: 0.25, width: 0.94, height: 0.53 }, 2);
-    const identityRead = await visionText(identityImage, 'Lee solo los datos impresos de identificación de esta papeleta. Devuelve JSON válido y nada más: {"dni":"","papeleta":"","placa":""}. DNI exactamente 8 dígitos, papeleta solo dígitos, placa solo letras y números. Si no se distingue un campo, usa cadena vacía.');
-    markers.push(`[PASE_FOCUSED_IDENTITY]\n${identityRead}`);
+  if (needs.date && budget.calls < budget.maxCalls) {
+    const read = await callVision(await focusDateImage(imageBase64), 'Lee solo la fecha marcada en la cuadrícula FECHA DE LA INFRACCIÓN. Devuelve JSON válido: {"fecha_infr":"DD/MM/YYYY","confidence":{"fecha_infr":0}}. Si no se distingue usa cadena vacía y 0.', budget, 'el recorte de fecha');
+    const result = parsePaseVisionResponse(read);
+    if (result.data) markers.push(`[PASE_FOCUSED_DATE]\n${JSON.stringify(normalizeVisionPaseData(result.data))}`);
   }
-  return markers;
+  return { markers, warnings };
 }
 
 function parseStructuredFields(content) {
@@ -241,7 +293,8 @@ function visualVerificationPaseFields(document, excerpts) {
 function sensitiveVisualPaseFields(document, excerpts) {
   const fields = [];
   const definitions = [
-    ['dni', 'text'], ['papeleta', 'text'], ['placa', 'text'], ['fecha_infr', 'date'], ['infraccion', 'text'],
+    ['resol', 'text'], ['ifi', 'text'], ['nombre', 'text'], ['dni', 'text'], ['fecha_infr', 'date'], ['papeleta', 'text'],
+    ['placa', 'text'], ['distrito', 'text'], ['provincia', 'text'], ['departamento', 'text'], ['domicilio', 'text'], ['infraccion', 'text'],
   ];
   for (const excerpt of excerpts) {
     const content = String(excerpt.content || '');
@@ -250,12 +303,8 @@ function sensitiveVisualPaseFields(document, excerpts) {
     const focusedDate = content.match(/\[PASE_FOCUSED_DATE\]\s*([\s\S]*?)(?=\n\[PASE_|$)/i)?.[1] || '';
     const focusedInfraction = content.match(/\[PASE_FOCUSED_INFRACTION\]\s*([\s\S]*?)(?=\n\[PASE_|$)/i)?.[1] || '';
     const focusedIdentity = content.match(/\[PASE_FOCUSED_IDENTITY\]\s*([\s\S]*?)(?=\n\[PASE_|$)/i)?.[1] || '';
-    const parseJson = (value) => {
-      const candidate = String(value || '').match(/\{[\s\S]*\}/)?.[0];
-      if (!candidate) return {};
-      try { return JSON.parse(candidate); } catch { return {}; }
-    };
-    const add = (data, confidence) => {
+    const parseJson = (value) => parsePaseVisionResponse(value).data || {};
+    const add = (data, sourceType) => {
       for (const [fieldKey, fieldType] of definitions) {
         let value = data?.[fieldKey];
         if (value === null || value === undefined) continue;
@@ -264,70 +313,52 @@ function sensitiveVisualPaseFields(document, excerpts) {
         if (fieldKey === 'fecha_infr') value = normalizeDateValue(value);
         if (fieldKey === 'infraccion') value = normalizeInfringementCode(value);
         if (!value || value === 'NO_LEGIBLE') continue;
-        fields.push({ fieldKey, fieldType, value, confidence, sourceType: confidence >= .95 ? 'visual-focused' : 'visual', sources: source });
+        const confidence = data?.confidence?.[fieldKey];
+        fields.push({
+          fieldKey,
+          fieldType,
+          value,
+          // Sin calibración externa, ausencia de confianza no significa certeza.
+          confidence: Number.isFinite(confidence) ? confidence : 0,
+          sourceType,
+          sources: source,
+        });
       }
     };
-    add(parseJson(marker), .86);
-    add(parseJson(focusedDate), .97);
-    add(parseJson(focusedInfraction), .97);
-    add(parseJson(focusedIdentity), .97);
+    add(parseJson(marker), 'vision_general');
+    add(parseJson(focusedDate), 'vision_focalizada');
+    add(parseJson(focusedInfraction), 'vision_focalizada');
+    add(parseJson(focusedIdentity), 'vision_focalizada');
   }
   return fields;
 }
 
-const CRITICAL_OCR_FIELDS = new Set(['fecha_infr', 'infraccion', 'dni', 'placa', 'papeleta']);
-
-function sameOcrValue(fieldKey, left, right) {
-  if (!left || !right) return false;
-  if (fieldKey === 'fecha_infr') return normalizeDateValue(left) === normalizeDateValue(right);
-  if (fieldKey === 'infraccion') return normalizeInfringementCode(left) === normalizeInfringementCode(right);
-  return String(left).replace(/[^A-Za-z0-9]/g, '').toUpperCase() === String(right).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-}
-
-function criticalValueIsValid(fieldKey, value) {
-  if (fieldKey === 'dni') return /^\d{8}$/.test(String(value || '').replace(/\s/g, ''));
-  if (fieldKey === 'papeleta') return /^\d{4,}$/.test(String(value || '').replace(/\s/g, ''));
-  if (fieldKey === 'placa') return /^[A-Z0-9]{5,8}$/.test(String(value || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase());
-  return isValidPaseField(fieldKey, value);
-}
-
 async function reconcileOcrEvidence(document, excerpts, modelFields, catalog) {
-  const textualRaw = [...heuristicPaseFields(document, excerpts), ...modelFields];
+  // Los marcadores visuales no son texto nativo. Extraerlos de nuevo mediante
+  // reglas o razonamiento no constituye una lectura independiente.
+  const nativeExcerpts = excerpts.map((excerpt) => ({
+    ...excerpt,
+    content: String(excerpt.content || '').split(/\n\s*\[PASE_/i)[0],
+  }));
+  const nativeRaw = heuristicPaseFields(document, nativeExcerpts);
   const visualRaw = sensitiveVisualPaseFields(document, excerpts);
-  const textual = normalizeExtractedPaseFields(textualRaw, catalog);
-  const visual = normalizeExtractedPaseFields(visualRaw, catalog);
-  const merged = normalizeExtractedPaseFields([...textualRaw, ...visualRaw], catalog);
-  const byText = Object.fromEntries(textual.map((field) => [field.fieldKey, field]));
-  const byVisual = Object.fromEntries(visual.map((field) => [field.fieldKey, field]));
+  const merged = normalizeExtractedPaseFields([...modelFields, ...visualRaw, ...nativeRaw], catalog);
   const byMerged = Object.fromEntries(merged.map((field) => [field.fieldKey, field]));
+  const candidateGroups = [nativeRaw, visualRaw.filter((field) => field.sourceType === 'vision_focalizada'),
+    visualRaw.filter((field) => field.sourceType === 'vision_general'), modelFields];
+  const candidates = candidateGroups.flatMap((group) => normalizeExtractedPaseFields(group, catalog));
 
   for (const fieldKey of CRITICAL_OCR_FIELDS) {
-    const textField = byText[fieldKey];
-    const visualField = byVisual[fieldKey];
     const field = byMerged[fieldKey];
     if (!field) continue;
-    const textValue = textField?.value;
-    const visualValue = visualField?.value;
-    const conflict = textValue && visualValue && !sameOcrValue(fieldKey, textValue, visualValue);
-    const textValid = Boolean(textField && criticalValueIsValid(fieldKey, textField.value));
-    const visualValid = Boolean(visualField && criticalValueIsValid(fieldKey, visualField.value));
-    // A malformed focused crop must not overwrite a structurally valid text
-    // reading. A valid disagreement is retained but downgraded for review.
-    if (!criticalValueIsValid(fieldKey, field.value) && textValid) Object.assign(field, textField);
-    else if (conflict && visualValid) Object.assign(field, visualField);
-    const valid = criticalValueIsValid(fieldKey, field.value);
-    const lowConfidence = Number(field.confidence || 0) < .88;
-    if (conflict || !valid || lowConfidence) {
-      field.verificationRequired = true;
-      field.verificationReason = conflict ? 'conflicto_ocr_visual_textual' : !valid ? 'formato_no_verificado' : 'confianza_baja';
-      // A conflicting value must never appear as a high-confidence automatic
-      // proposal, even when one of the readers returned a plausible value.
-      field.confidence = Math.min(Number(field.confidence || 0), conflict ? .68 : .78);
-    } else if (textField && visualField) {
-      // Agreement between independent readers increases confidence.
-      field.confidence = Math.min(.99, Math.max(Number(textField.confidence || 0), Number(visualField.confidence || 0)) + .08);
-      field.verificationRequired = false;
-    }
+    const decision = assessCriticalOcrField(fieldKey, candidates.filter((candidate) => candidate.fieldKey === fieldKey));
+    if (!decision) continue;
+    Object.assign(field, decision.chosen, {
+      confidence: decision.confidence,
+      verificationRequired: decision.verificationRequired,
+      verificationReason: decision.verificationReason,
+      alternatives: decision.alternatives,
+    });
   }
 
   const infraction = byMerged.infraccion;
@@ -351,7 +382,7 @@ async function reconcileOcrEvidence(document, excerpts, modelFields, catalog) {
   return merged;
 }
 
-function heuristicPaseFields(document, excerpts) {
+function heuristicPaseFields(document, excerpts, confidence = .82) {
   const fields = [];
   for (const excerpt of excerpts) {
     // Las transcripciones del agente suelen conservar negritas Markdown
@@ -360,7 +391,7 @@ function heuristicPaseFields(document, excerpts) {
     const text = normalizeOcrMarkup(excerpt.content);
     const source = [{ documentId: document.id, page: Number(excerpt.page_number) }];
     const add = (fieldKey, value, fieldType = 'text') => {
-      if (value) fields.push({ fieldKey, fieldType, value, confidence: 0.82, sources: source });
+      if (value) fields.push({ fieldKey, fieldType, value, confidence, sourceType: 'texto_nativo', sources: source });
     };
 
     const papeleta = firstMatch(text, [
@@ -399,29 +430,54 @@ function firstMissingPage(existingPages, pageCount) {
   return pageCount + 1;
 }
 
-async function createOrResumeRun(documentId) {
+async function createOrResumeRun(documentId, { sourceSha256 }) {
   const previous = (await query(
     `SELECT * FROM analysis_runs WHERE document_id=? AND status IN ('processing','failed')
       ORDER BY created_at DESC LIMIT 1`,
     [documentId],
   ))[0];
   if (previous) {
-    await exec('UPDATE analysis_runs SET status=?,error=NULL,updated_at=? WHERE id=?', ['processing', now(), previous.id]);
+    await exec(
+      'UPDATE analysis_runs SET status=?,error=NULL,pipeline_version=?,source_sha256=?,strategy_json=?,metrics_json=?,warnings_json=?,updated_at=? WHERE id=?',
+      ['processing', OCR_PIPELINE_VERSION, sourceSha256, '{}', '{}', '[]', now(), previous.id],
+    );
     return previous.id;
   }
   const runId = id();
   await exec(
-    'INSERT INTO analysis_runs(id,document_id,status,next_page,processed_pages,model,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',
-    [runId, documentId, 'processing', 1, 0, reasoningModel, now(), now()],
+    `INSERT INTO analysis_runs(id,document_id,status,next_page,processed_pages,model,pipeline_version,source_sha256,strategy_json,metrics_json,warnings_json,created_at,updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [runId, documentId, 'processing', 1, 0, reasoningModel, OCR_PIPELINE_VERSION, sourceSha256, '{}', '{}', '[]', now(), now()],
   );
   return runId;
 }
 
-async function proposePaseFields(document) {
+async function updateAnalysisRunTelemetry(runId, meta, status = 'completed') {
+  if (!runId) return;
+  const metrics = {
+    visionCalls: meta.visionCalls,
+    durationMs: Date.now() - meta.startedAt,
+    pages: meta.pages,
+    stageMs: meta.stageMs,
+    reviewFieldCount: meta.reviewFieldCount || 0,
+  };
+  await exec(
+    `UPDATE analysis_runs SET status=?,pipeline_version=?,source_sha256=?,strategy_json=?,metrics_json=?,warnings_json=?,updated_at=? WHERE id=?`,
+    [status, OCR_PIPELINE_VERSION, meta.sourceSha256, JSON.stringify({ strategies: [...meta.strategies] }), JSON.stringify(metrics), JSON.stringify(meta.warnings), now(), runId],
+  );
+}
+
+async function proposePaseFields(document, analysisMeta) {
   const excerpts = await query(
     'SELECT page_number,text AS content FROM document_pages WHERE document_id=? ORDER BY page_number',
     [document.id],
   );
+  const localFields = normalizeExtractedPaseFields([
+    ...heuristicPaseFields(document, excerpts),
+    ...sensitiveVisualPaseFields(document, excerpts),
+  ], getPeruUbigeoCatalog());
+  let modelFields = [];
+  if (shouldRunReasoningExtraction(localFields)) {
   const prompt = `Extrae exclusivamente los campos PASE presentes en el documento.
 Devuelve JSON con fields: [{fieldKey,label,fieldType,value,confidence,sources:[{documentId,page}]}].
 Usa exactamente estas claves: resol, ifi, nombre, dni, fecha_infr, papeleta, placa, distrito, provincia, departamento, domicilio, infraccion.
@@ -436,18 +492,31 @@ Reglas:
 - Cada valor debe citar el documentId ${document.id} y la página correspondiente.
 
 ${excerpts.map((row) => `[p.${row.page_number}] ${row.content}`).join('\n')}`;
-  const response = await chat({
-    model: reasoningModel,
-    stream: false,
-    format: 'json',
-    messages: [
-      { role: 'system', content: 'Responde únicamente JSON válido.' },
-      { role: 'user', content: prompt },
-    ],
-  });
-  // Ollama puede devolver el objeto de campos directamente, anidado en
-  // `fields` o envuelto en un bloque Markdown. Aceptamos las tres formas.
-  const modelFields = parseStructuredFields(response.message?.content ?? response);
+    const response = await chat({
+      model: reasoningModel,
+      stream: false,
+      format: 'json',
+      messages: [
+        { role: 'system', content: 'Responde únicamente JSON válido.' },
+        { role: 'user', content: prompt },
+      ],
+    });
+    // RESOL e IFI no se infieren: solo pueden venir de evidencia explícita
+    // local o visual del propio documento.
+    const rawModelFields = parseStructuredFields(response.message?.content ?? response)
+      .filter((field) => !['resol', 'ifi'].includes(String(field.fieldKey || '').toLowerCase()));
+    modelFields = rawModelFields.flatMap((field) => {
+      const parsedField = fieldSchema.safeParse({
+        ...field,
+        label: String(field.label || field.fieldKey || ''),
+        sources: Array.isArray(field.sources) ? field.sources : [],
+      });
+      return parsedField.success ? [{ ...parsedField.data, sourceType: 'reasoning_document' }] : [];
+    });
+    if (modelFields.length < rawModelFields.length) analysisMeta.warnings.push('Se descartaron respuestas generales que no cumplieron el esquema de campos.');
+  } else {
+    analysisMeta.warnings.push('La extracción local fue suficiente; se omitió el razonamiento general.');
+  }
   // La transcripción de Gemma es una primera lectura. Después se compara con
   // la lectura visual y con recortes enfocados; los conflictos quedan
   // explícitamente marcados para revisión humana.
@@ -464,17 +533,29 @@ ${excerpts.map((row) => `[p.${row.page_number}] ${row.content}`).join('\n')}`;
     const current = fields.find((field) => field.fieldKey === legacyField.fieldKey);
     if (!current) fields.push(legacyField);
   }
-  if (!fields.length) return false;
+  if (!fields.length) return { created: false, reviewFields: [] };
   await exec(
     'INSERT INTO agent_proposals(id,case_id,kind,payload_json,created_at) VALUES(?,?,?,?,?)',
-    [id(), document.case_id, 'field_patch', JSON.stringify({ fields }), now()],
+    [id(), document.case_id, 'field_patch', JSON.stringify({
+      fields,
+      analysis: {
+        pipelineVersion: OCR_PIPELINE_VERSION,
+        strategy: [...analysisMeta.strategies],
+        visionCalls: analysisMeta.visionCalls,
+        warnings: analysisMeta.warnings,
+      },
+    }), now()],
   );
-  return true;
+  return {
+    created: true,
+    reviewFields: fields.filter((field) => field.verificationRequired).map((field) => field.fieldKey),
+  };
 }
 
 async function runDocumentAnalysis(job, { updateProgress, isCanceled }) {
   const { documentId, reprocess = false } = job.payload;
   let runId;
+  let analysisMeta;
   try {
     const document = (await query('SELECT * FROM documents WHERE id=?', [documentId]))[0];
     if (!document) throw Object.assign(new Error('Documento no encontrado.'), { code: 'not_found', retryable: false });
@@ -484,9 +565,19 @@ async function runDocumentAnalysis(job, { updateProgress, isCanceled }) {
       await exec("DELETE FROM agent_proposals WHERE case_id=? AND status='pending' AND payload_json LIKE ?", [document.case_id, `%${documentId}%`]);
     }
 
-    runId = await createOrResumeRun(documentId);
-    await exec('UPDATE documents SET status=?,updated_at=? WHERE id=?', ['processing', now(), documentId]);
     const bytes = await bytesFor(document);
+    analysisMeta = {
+      sourceSha256: createHash('sha256').update(bytes).digest('hex'),
+      strategies: new Set(),
+      visionCalls: 0,
+      warnings: [],
+      pages: 0,
+      stageMs: { native: 0, render: 0, quality: 0, vision: 0, proposal: 0 },
+      reviewFieldCount: 0,
+      startedAt: Date.now(),
+    };
+    runId = await createOrResumeRun(documentId, { sourceSha256: analysisMeta.sourceSha256 });
+    await exec('UPDATE documents SET status=?,updated_at=? WHERE id=?', ['processing', now(), documentId]);
     let pageCount = 1;
     let pdf = null;
     if (document.mime_type === 'application/pdf') {
@@ -504,6 +595,7 @@ async function runDocumentAnalysis(job, { updateProgress, isCanceled }) {
     let done = false;
     let proposalCreated = false;
     let warning = null;
+    let reviewFields = [];
     while (!done) {
       if (await isCanceled()) return { canceled: true };
       const existing = await query('SELECT page_number FROM document_pages WHERE document_id=? ORDER BY page_number', [documentId]);
@@ -517,8 +609,8 @@ async function runDocumentAnalysis(job, { updateProgress, isCanceled }) {
       }
       for (const page of pages) {
         if (await isCanceled()) return { canceled: true };
-        await updateProgress({ current: page.pageNumber - 1, total: pageCount, stage: `analyzing_page_${page.pageNumber}` });
-        const result = await analyzePage(document, page);
+        await updateProgress({ current: page.pageNumber - 1, total: pageCount, stage: page.pageNumber === 1 ? 'validating_critical_fields' : `reading_page_${page.pageNumber}` });
+        const result = await analyzePage(document, page, analysisMeta);
         const created = now();
         await exec(`INSERT INTO document_pages(id,document_id,page_number,text,visual_used,created_at)
           VALUES(?,?,?,?,?,?) ON CONFLICT(document_id,page_number) DO UPDATE SET
@@ -535,23 +627,44 @@ async function runDocumentAnalysis(job, { updateProgress, isCanceled }) {
       const nextPage = firstMissingPage(processedRows, pageCount);
       done = processedPages >= pageCount;
       await exec('UPDATE documents SET status=?,page_count=?,updated_at=? WHERE id=?', [done ? 'analyzed' : 'processing', pageCount, now(), documentId]);
-      await exec('UPDATE analysis_runs SET status=?,next_page=?,processed_pages=?,error=NULL,updated_at=? WHERE id=?', [done ? 'completed' : 'processing', nextPage, processedPages, now(), runId]);
+      analysisMeta.pages = processedPages;
+      await exec('UPDATE analysis_runs SET status=?,next_page=?,processed_pages=?,error=NULL,updated_at=? WHERE id=?', ['processing', nextPage, processedPages, now(), runId]);
     }
 
     if (done) {
       await updateProgress({ current: pageCount, total: pageCount, stage: 'creating_proposal' });
-      try { proposalCreated = await proposePaseFields(document); }
+      try {
+        const proposalStartedAt = Date.now();
+        const proposal = await proposePaseFields(document, analysisMeta);
+        analysisMeta.stageMs.proposal += Date.now() - proposalStartedAt;
+        proposalCreated = proposal.created;
+        reviewFields = proposal.reviewFields;
+        analysisMeta.reviewFieldCount = reviewFields.length;
+      }
       catch (error) {
         warning = 'El documento fue analizado, pero no se pudo crear la propuesta de campos.';
+        analysisMeta.warnings.push(warning);
         await exec('UPDATE analysis_runs SET error=?,updated_at=? WHERE id=?', [error.message, now(), runId]);
       }
+      if (analysisMeta.warnings.length && !warning) warning = 'Análisis completado con observaciones.';
+      await updateAnalysisRunTelemetry(runId, analysisMeta, analysisMeta.warnings.length ? 'completed_with_observations' : 'completed');
       await recordAudit(document.case_id, 'document_analyzed', {
         entityType: 'document', entityId: documentId,
         summary: proposalCreated ? 'Análisis completado y propuesta creada' : 'Análisis documental completado',
-        details: { documentName: document.name, pages: pageCount, proposalCreated },
+        details: { documentName: document.name, pages: pageCount, proposalCreated, pipelineVersion: OCR_PIPELINE_VERSION, visionCalls: analysisMeta.visionCalls, warnings: analysisMeta.warnings.length },
       });
     }
-    return { processedPages: pageCount, pageCount, done, proposalCreated, warning };
+    return {
+      processedPages: pageCount,
+      pageCount,
+      done,
+      proposalCreated,
+      warning,
+      strategy: [...(analysisMeta?.strategies || [])],
+      visionCalls: analysisMeta?.visionCalls || 0,
+      warnings: analysisMeta?.warnings || [],
+      reviewFields,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const failure = describeOllamaFailure(error);

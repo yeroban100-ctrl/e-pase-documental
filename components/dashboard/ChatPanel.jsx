@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from './Icons';
 import { getCaseStatusLabel } from '@/lib/case-status';
+import { OperationBand } from './OperationBand';
 
 function displayAssistantText(content) {
   const original = String(content || '');
@@ -15,6 +16,27 @@ function displayAssistantText(content) {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   return cleaned || original;
+}
+
+function AssistantEvidence({ content, metadata, onOpenSource, onOpenReview }) {
+  const citations = metadata?.citations || [];
+  const activities = metadata?.activities || [];
+  const hasVerificationWarning = /verific|confirm|dud|no se (?:pudo|logró)|inconsisten/i.test(String(content || ''));
+  if (!citations.length && !activities.length && !hasVerificationWarning) return null;
+
+  return (
+    <aside className="assistant-evidence" aria-label="Evidencia de la respuesta">
+      <div className="assistant-evidence-header"><span><Icon name="source" size={14} /> Evidencia consultada</span>{citations.length > 0 && <b>{citations.length} fuente{citations.length === 1 ? '' : 's'}</b>}</div>
+      {citations.length > 0 && <div className="assistant-citations">{citations.slice(0, 3).map((citation, index) => (
+        <button key={`${citation.documentId}-${citation.page}-${index}`} type="button" className="assistant-citation" onClick={() => onOpenSource?.(citation)} title={`Abrir ${citation.documentName || 'fuente'} · página ${citation.page || 1}`}>
+          <Icon name="source" size={13} /><span>{citation.documentName || 'Documento fuente'} · p.{citation.page || 1}</span>
+        </button>
+      ))}</div>}
+      {hasVerificationWarning && <p className="assistant-verification"><Icon name="alert" size={13} />Revisa la ficha antes de usar esta información en un documento oficial.</p>}
+      {activities.some((activity) => activity.status === 'failed') && <p className="assistant-verification"><Icon name="alert" size={13} />Una fuente no pudo procesarse completamente.</p>}
+      {onOpenReview && <button className="assistant-review-action" type="button" onClick={onOpenReview}><Icon name="edit" size={13} /> Revisar ficha</button>}
+    </aside>
+  );
 }
 
 export function ChatPanel({
@@ -36,6 +58,12 @@ export function ChatPanel({
   onDismissError,
   onRetry,
   retryLabel = 'Reintentar',
+  jobs = [],
+  generating,
+  previewing,
+  onOpenActivity,
+  onOpenReview,
+  onOpenSource,
 }) {
   const messagesRef = useRef(null);
   const firstRunUploadRef = useRef(null);
@@ -64,7 +92,8 @@ export function ChatPanel({
             <article className={`message-row ${message.role}`} key={message.id || `${message.role}-${index}`}>
               {message.role === 'assistant' && <span className="message-avatar"><Icon name="bot" /></span>}
               <div className="message-content">
-                <div className="message-bubble">{message.role === 'assistant' ? displayAssistantText(message.content) : (message.content || (busy ? 'Preparando respuesta…' : ''))}</div>
+                <div className="message-bubble">{message.role === 'assistant' && <span className="message-kicker">Respuesta basada en el expediente</span>}{message.role === 'assistant' ? displayAssistantText(message.content) : (message.content || (busy ? 'Preparando respuesta…' : ''))}</div>
+                {message.role === 'assistant' && <AssistantEvidence content={message.content} metadata={message.metadata} onOpenSource={onOpenSource} onOpenReview={onOpenReview} />}
                 {message.createdAt && <time>{new Date(message.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</time>}
               </div>
             </article>
@@ -84,10 +113,7 @@ export function ChatPanel({
           )}
         </div>
 
-        <div className="feedback-region" aria-live="polite">
-          {notice && <div className="inline-notice" role="status"><span>{notice}</span><button className="feedback-dismiss" type="button" aria-label="Cerrar aviso" onClick={onDismissNotice}><Icon name="close" size={14} /></button></div>}
-          {error && <div className="inline-error" role="alert"><span>{error}</span><div className="feedback-actions">{onRetry && <button className="feedback-retry" type="button" onClick={onRetry}>{retryLabel}</button>}<button className="feedback-dismiss" type="button" aria-label="Cerrar error" onClick={onDismissError}><Icon name="close" size={14} /></button></div></div>}
-        </div>
+        <OperationBand jobs={jobs} busy={busy} uploading={uploading} generating={generating} previewing={previewing} notice={notice} error={error} retryLabel={retryLabel} onRetry={onRetry} onDismiss={() => { if (error) onDismissError(); else onDismissNotice(); }} onOpenActivity={onOpenActivity} />
         {dragActive && dragZone === 'chat' && <div className="drop-overlay"><span><Icon name="upload" size={28} /></span><strong>Suelta los documentos para incorporarlos</strong><p>PDF, JPEG, PNG o WebP · máximo 25 MB por archivo</p></div>}
       </div>
 
@@ -109,9 +135,9 @@ export function ChatPanel({
           />
         </div>
         <div className="composer-actions" aria-label="Acciones del mensaje">
-          <label className={`attach-button ${uploading ? 'is-busy' : ''}`} htmlFor="document-upload" title="Adjuntar documentos" aria-label="Adjuntar documentos"><Icon name="paperclip" size={21} /><span className="sr-only">Adjuntar documentos</span></label>
+          <label className={`attach-button ${uploading ? 'is-busy' : ''}`} htmlFor="document-upload" title="Adjuntar documentos" aria-label="Adjuntar documentos"><Icon name="attach" size={20} /><span className="sr-only">Adjuntar documentos</span></label>
           <input id="document-upload" className="sr-only" type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp" disabled={uploading || !selected} onChange={onUpload} />
-          <button className={`button primary send-button ${busy ? 'is-busy' : ''}`} type="button" onClick={onSend} disabled={!selected || busy || !text.trim()} aria-label={busy ? 'Consultando' : 'Enviar mensaje'} title={busy ? 'Consultando' : 'Enviar mensaje'}><Icon name={busy ? 'refresh' : 'send'} size={18} /><span className="send-button-text">{busy ? 'Consultando…' : 'Enviar'}</span></button>
+          <button className={`button primary send-button ${busy ? 'is-busy' : ''}`} type="button" onClick={onSend} disabled={!selected || busy || !text.trim()} aria-label={busy ? 'Consultando' : 'Enviar mensaje'} title={busy ? 'Consultando' : 'Enviar mensaje'}><Icon name={busy ? 'refresh' : 'sendModern'} size={18} /><span className="send-button-text">{busy ? 'Consultando…' : 'Enviar'}</span></button>
         </div>
       </div>
     </section>

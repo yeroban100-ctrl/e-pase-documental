@@ -4,6 +4,7 @@ import { isValidInfringementCode, normalizeInfringementCode } from '@/lib/pase';
 import { advanceCaseFromFieldProgress } from '@/lib/case-progress';
 import { syncAutomaticCaseTitle } from '@/lib/case-title-server';
 import { recordAudit } from '@/lib/audit';
+import { prepareOcrProposalAcceptance } from '@/lib/ocr-proposal';
 
 export const runtime = 'nodejs';
 
@@ -47,10 +48,16 @@ export async function POST(request, { params }) {
     }
 
     const statements = [];
+    let appliedFields = [];
+    let skippedFieldKeys = [];
     if (accept) {
       const payload = json(proposal.payload_json, {});
       if (proposal.kind === 'field_patch') {
-        for (let field of payload.fields || []) {
+        const selection = prepareOcrProposalAcceptance(payload.fields || [], body);
+        if (selection.error) return Response.json({ error: 'invalid_field_selection', message: selection.error }, { status: 422 });
+        appliedFields = selection.fields;
+        skippedFieldKeys = selection.skippedFieldKeys;
+        for (let field of appliedFields) {
           if (field.fieldKey === 'infraccion') {
             const value = normalizeInfringementCode(field.value);
             if (!isValidInfringementCode(value)) {
@@ -66,7 +73,7 @@ export async function POST(request, { params }) {
               VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(case_id,field_key) DO UPDATE SET
               value_json=excluded.value_json,confidence=excluded.confidence,sources_json=excluded.sources_json,
               version=version+1,updated_at=excluded.updated_at`,
-            args: [id(), caseId, field.fieldKey, field.label || field.fieldKey, field.fieldType || 'text', JSON.stringify(field.value ?? null), field.confidence || 0, JSON.stringify(field.sources || []), now()],
+            args: [id(), caseId, field.fieldKey, field.label || field.fieldKey, field.fieldType || 'text', JSON.stringify(field.value ?? null), field.confidence ?? null, JSON.stringify(field.sources || []), now()],
           });
         }
       }
@@ -84,10 +91,10 @@ export async function POST(request, { params }) {
       entityType: 'proposal',
       entityId: proposalId,
       summary: accept ? 'Propuesta aceptada' : 'Propuesta rechazada',
-      details: { proposalId, fields: json(proposal.payload_json, {}).fields || [], resultingStatus: caseStatus || null },
+      details: { proposalId, fields: accept ? appliedFields : [], skippedFieldKeys, resultingStatus: caseStatus || null },
     });
 
-    return Response.json({ ok: true, status: accept ? 'accepted' : 'rejected', caseStatus, caseTitle });
+    return Response.json({ ok: true, status: accept ? 'accepted' : 'rejected', appliedFieldKeys: appliedFields.map((field) => field.fieldKey), skippedFieldKeys, caseStatus, caseTitle });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error('[proposals/resolve] failed', { message });

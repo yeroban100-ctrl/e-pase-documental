@@ -13,10 +13,17 @@ import { CompletionGuardDialog } from '@/components/dashboard/CompletionGuardDia
 import { DocumentPreviewModal } from '@/components/dashboard/DocumentPreviewModal';
 import { DocumentOperationOverlay } from '@/components/dashboard/DocumentOperationOverlay';
 import { ReviewPanel } from '@/components/dashboard/ReviewPanel';
+import { NavigationSidebar } from '@/components/dashboard/NavigationSidebar';
 import { SettingsPanel } from '@/components/dashboard/SettingsPanel';
 import { api, csrfHeaders } from '@/lib/api-client';
 import { playNotificationSound } from '@/lib/ui-sounds';
 import { isValidPaseField, PASE_FIELDS } from '@/lib/pase';
+
+const DOCUMENT_REQUIREMENTS = {
+  resolucion: ['resol', 'ifi', 'nombre', 'dni', 'fecha_infr', 'papeleta', 'placa', 'distrito', 'provincia', 'departamento', 'domicilio', 'infraccion'],
+  ifi: ['ifi', 'nombre', 'dni', 'fecha_infr', 'papeleta', 'placa', 'distrito', 'provincia', 'departamento', 'domicilio', 'infraccion'],
+  cedula: ['resol', 'ifi', 'nombre', 'dni', 'distrito', 'provincia', 'departamento', 'domicilio'],
+};
 
 const allowedTypes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
 const documentTypeLabels = { resolucion: 'Resolución', ifi: 'Informe final', cedula: 'Cédula' };
@@ -130,6 +137,39 @@ export default function Dashboard() {
     }
     return items;
   }, [cases, health, detail, selected]);
+
+  const sidebarIndicators = useMemo(() => {
+    const pendingProposals = cases.reduce((total, item) => total + Number(item.pendingCount || 0), 0);
+    const failedDocuments = detail?.documents?.filter((document) => document.status === 'failed').length || 0;
+    const staleDocuments = detail?.generatedDocuments?.filter((document) => document.isCurrent === false).length || (detail?.documentsStale ? 1 : 0);
+    const activityTone = notifications.some((item) => item.tone === 'error')
+      ? 'error'
+      : notifications.some((item) => item.tone === 'warning')
+        ? 'warning'
+        : 'info';
+
+    return {
+      cases: pendingProposals ? {
+        count: pendingProposals,
+        tone: 'warning',
+        label: `${pendingProposals} propuesta${pendingProposals === 1 ? '' : 's'} pendiente${pendingProposals === 1 ? '' : 's'}`,
+      } : null,
+      documents: failedDocuments ? {
+        count: failedDocuments,
+        tone: 'error',
+        label: `${failedDocuments} análisis documental${failedDocuments === 1 ? '' : 'es'} fallido${failedDocuments === 1 ? '' : 's'}`,
+      } : staleDocuments ? {
+        count: staleDocuments,
+        tone: 'warning',
+        label: `${staleDocuments} documento${staleDocuments === 1 ? '' : 's'} pendiente${staleDocuments === 1 ? '' : 's'} de regenerar`,
+      } : null,
+      activity: notifications.length ? {
+        count: notifications.length,
+        tone: activityTone,
+        label: `${notifications.length} novedad${notifications.length === 1 ? '' : 'es'} de actividad`,
+      } : null,
+    };
+  }, [cases, detail, notifications]);
 
   // El listener global de arrastre se registra una sola vez; estos valores
   // mantienen su contexto actualizado sin recrear el listener en cada render.
@@ -422,8 +462,17 @@ export default function Dashboard() {
 
   async function getMissingFields(caseId) {
     const source = detail?.case?.id === caseId ? detail : await api(`/api/cases/${caseId}`);
-    const fieldsByKey = Object.fromEntries((source.fields || []).map((field) => [field.fieldKey, field]));
-    return PASE_FIELDS.filter((field) => !isValidPaseField(field.fieldKey, fieldsByKey[field.fieldKey]?.value)).map((field) => field.label);
+    return getMissingFieldsFromDetail(source);
+  }
+
+  function getMissingFieldsFromDetail(source, type = 'all') {
+    const fieldsByKey = Object.fromEntries((source?.fields || []).map((field) => [field.fieldKey, field]));
+    const keys = type === 'all'
+      ? PASE_FIELDS.map((field) => field.fieldKey)
+      : (DOCUMENT_REQUIREMENTS[type] || PASE_FIELDS.map((field) => field.fieldKey));
+    return keys
+      .filter((key) => !isValidPaseField(key, fieldsByKey[key]?.value))
+      .map((key) => PASE_FIELDS.find((field) => field.fieldKey === key)?.label || key);
   }
 
   async function changeCaseStatus(caseItem, status) {
@@ -797,14 +846,14 @@ export default function Dashboard() {
     } finally { setSavingFields((current) => current.filter((id) => id !== field.id)); }
   }
 
-  async function resolveProposal(proposal, accept) {
+  async function resolveProposal(proposal, accept, selection = {}) {
     setError(''); setRetryAction(null);
     try {
-      await api(`/api/cases/${selected}/proposals`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proposalId: proposal.id, accept }) });
+      await api(`/api/cases/${selected}/proposals`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proposalId: proposal.id, accept, ...selection }) });
       await Promise.all([loadDetail(selected), loadCases(selected)]);
       if (accept) setRightTab('data');
       setNotice(accept ? 'Cambios aplicados al expediente.' : 'Propuesta rechazada.');
-    } catch (requestError) { setError(requestError.message); setRetryAction({ label: 'Reintentar propuesta', run: () => resolveProposal(proposal, accept) }); }
+    } catch (requestError) { setError(requestError.message); setRetryAction({ label: 'Reintentar propuesta', run: () => resolveProposal(proposal, accept, selection) }); }
   }
 
   function openSource(source) {
@@ -820,6 +869,9 @@ export default function Dashboard() {
     setGenerating(refresh ? 'refresh' : type); setError(''); setRetryAction(null); setNotice(refresh ? 'Regenerando vistas previas y documentos oficiales…' : 'Generando desde las plantillas oficiales…'); playNotificationSound('start');
     setDocumentJob(null);
     try {
+      const fresh = await loadDetail(selected);
+      const persistedMissing = getMissingFieldsFromDetail(fresh, type);
+      if (persistedMissing.length) throw new Error('Completa: ' + persistedMissing.join(', ') + '.');
       const response = await fetch(`/api/cases/${selected}/legal-documents`, { signal: controller.signal, method: 'POST', headers: { 'content-type': 'application/json', ...csrfHeaders() }, body: JSON.stringify({ type, refresh }) });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
@@ -877,6 +929,9 @@ export default function Dashboard() {
     setPreviewing(type); setError(''); setRetryAction(null); setNotice('Preparando la vista previa PDF…'); playNotificationSound('start');
     setDocumentJob(null);
     try {
+      const fresh = await loadDetail(selected);
+      const persistedMissing = getMissingFieldsFromDetail(fresh, type);
+      if (persistedMissing.length) throw new Error('Completa: ' + persistedMissing.join(', ') + '.');
       const baseUrl = `/api/cases/${selected}/legal-documents?type=${encodeURIComponent(type)}&preview=pdf`;
       const response = await fetch(baseUrl, { signal: controller.signal });
       if (!response.ok) {
@@ -985,12 +1040,28 @@ export default function Dashboard() {
         <button className={mobileTab === 'review' ? 'active' : ''} type="button" onClick={() => setMobileTab('review')}>Revisión</button>
       </nav>
 
+      <NavigationSidebar
+        active={recordsOpen ? 'records' : mobileTab === 'review' && rightTab === 'documents' ? 'documents' : mobileTab === 'review' && rightTab === 'activity' ? 'activity' : 'cases'}
+        user={sessionUser}
+        darkMode={darkMode}
+        indicators={sidebarIndicators}
+        onCases={() => setMobileTab('cases')}
+        onCreate={createCase}
+        onBulkUpload={uploadImagesAsCases}
+        onRecords={() => { clearCaseSelection(); setRecordsOpen(true); }}
+        onDocuments={() => { setRightTab('documents'); setMobileTab('review'); }}
+        onActivity={() => { setRightTab('activity'); setMobileTab('review'); }}
+        onSettings={() => setSettingsOpen(true)}
+        onDarkModeChange={changeDarkMode}
+        onLogout={logout}
+      />
+
       <div className="workspace-grid">
         <div className={`mobile-pane ${mobileTab === 'cases' ? 'mobile-active' : ''}`}>
           <CaseSidebar cases={cases} selected={selected} detail={detail} filter={caseFilter} onFilterChange={(value) => { clearCaseSelection(); setCaseFilter(value); }} onSelect={(id) => { setSelected(id); setMobileTab('chat'); }} onCreate={createCase} onBulkUpload={uploadImagesAsCases} uploading={uploading} dragActive={dragActive && dragZone === 'cases'} onRename={renameCase} onToggleCompletion={toggleCompletion} onStatusChange={changeCaseStatus} onDuplicate={duplicateCase} onRequestDelete={(item) => setConfirmation({ kind: 'case', item })} onBulkDelete={() => setConfirmation({ kind: 'cases', items: cases.filter((item) => selectedCaseIds.includes(item.id)) })} onBulkComplete={bulkCompleteCases} onClearCaseSelection={clearCaseSelection} onToggleCaseSelection={toggleCaseSelection} selectedCaseIds={selectedCaseIds} onOpenDocument={(id) => window.open(`/api/documents/${id}`, '_blank', 'noopener,noreferrer')} onRetryDocument={(id) => analyzeDocument(id, selected, true)} onRequestDeleteDocument={(item) => setConfirmation({ kind: 'document', item })} analyzingIds={analyzingIds} actionBusy={caseActionBusy} />
         </div>
         <div className={`mobile-pane ${mobileTab === 'chat' ? 'mobile-active' : ''}`}>
-          <ChatPanel detail={detail} selected={selected} text={text} onTextChange={setText} onSend={sendMessage} busy={busy} uploading={uploading} onUpload={(event) => { uploadFiles(event.target.files); event.target.value = ''; }} onCreate={createCase} onBulkUpload={uploadImagesAsCases} notice={notice} error={error} onDismissNotice={() => setNotice('')} onDismissError={() => { setError(''); setRetryAction(null); }} onRetry={retryAction ? () => { const action = retryAction.run; setRetryAction(null); action(); } : null} retryLabel={retryAction?.label} dragActive={dragActive && dragZone === 'chat'} dragZone={dragZone} />
+          <ChatPanel detail={detail} selected={selected} text={text} onTextChange={setText} onSend={sendMessage} busy={busy} uploading={uploading} generating={generating} previewing={previewing} jobs={detail?.jobs || []} onUpload={(event) => { uploadFiles(event.target.files); event.target.value = ''; }} onCreate={createCase} onBulkUpload={uploadImagesAsCases} notice={notice} error={error} onDismissNotice={() => setNotice('')} onDismissError={() => { setError(''); setRetryAction(null); }} onRetry={retryAction ? () => { const action = retryAction.run; setRetryAction(null); action(); } : null} retryLabel={retryAction?.label} onOpenActivity={() => { setRightTab('activity'); setMobileTab('review'); }} onOpenReview={() => { setRightTab(detail?.proposals?.some((proposal) => proposal.status === 'pending') ? 'proposals' : 'data'); setMobileTab('review'); }} onOpenSource={openSource} dragActive={dragActive && dragZone === 'chat'} dragZone={dragZone} />
         </div>
         <div className={`mobile-pane ${mobileTab === 'review' ? 'mobile-active' : ''}`}>
           <ReviewPanel detail={detail} activeTab={rightTab} onTabChange={setRightTab} onFieldChange={updateField} onSaveField={saveField} savingFields={savingFields} onResolveProposal={resolveProposal} onOpenSource={openSource} onDownload={downloadDocuments} onPreview={previewDocuments} onRegenerate={() => downloadDocuments('all', { refresh: true })} generating={generating} previewing={previewing} documentsStale={Boolean(detail?.documentsStale)} />

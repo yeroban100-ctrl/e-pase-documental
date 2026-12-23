@@ -63,5 +63,5 @@ export function proxy(request) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|branding/|reference-icons/|api/auth/login|api/public-status).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|branding/|sounds/|reference-icons/|geography/|api/auth/login|api/public-status).*)'],
 };

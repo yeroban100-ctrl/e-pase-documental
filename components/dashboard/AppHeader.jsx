@@ -3,6 +3,7 @@
 import Image from 'next/image';
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons';
+import PaseEmblem from '@/components/branding/PaseEmblem';
 import { getCaseStatusLabel } from '@/lib/case-status';
 
 const searchScopes = [
@@ -121,14 +122,7 @@ export function AppHeader({ health, query, onQueryChange, searchResults, searchL
           <small>Sub Gerencia de Transporte y Seguridad Vial</small>
         </div>
         <span className="header-divider" aria-hidden="true" />
-        <Image
-          src="/branding/e-pase-emblem.png"
-          alt="Logo e-PASE"
-          width={445}
-          height={445}
-          className="product-logo"
-          priority
-        />
+        <PaseEmblem className="product-logo" priority />
       </div>
 
       <div className="global-search" ref={searchRef}>

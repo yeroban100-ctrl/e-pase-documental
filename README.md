@@ -18,6 +18,19 @@ Configura `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `BLOB_READ_WRITE_TOKEN`, `OL
 
 El acceso directo a Ollama Cloud usa `OLLAMA_HOST=https://ollama.com`, `OLLAMA_REASONING_MODEL=gpt-oss:120b` y `OLLAMA_VISION_MODEL=gemma4:31b`.
 
+Para papeletas PASE, el OCR usa texto nativo antes de visión; los PDF con texto
+suficiente no se rasterizan. En imágenes relee siempre nombre/identidad e
+infracción mediante recortes, y la fecha solo si es dudosa. Las discrepancias,
+placas incompletas y lecturas de identidad sin fuente independiente se proponen
+para cotejo humano: la propuesta permite corregir y aplicar campos por separado.
+Las dos lecturas de Gemma no cuentan como motores independientes ni garantizan
+precisión; antes de automatizar la confirmación se requiere un corpus etiquetado
+y una segunda lectura OCR independiente. Puedes ajustar `OCR_MAX_CONCURRENT_JOBS`
+(por defecto `1`), `OCR_MAX_VISION_CALLS_PER_DOCUMENT` (por defecto `4`) y
+`OCR_VISION_TIMEOUT_MS` (por defecto `25000`). Cada ejecución guarda solo
+métricas técnicas, estrategia, hash de origen y advertencias; no duplica el
+texto ni las imágenes del documento en telemetría.
+
 ## Trabajos asíncronos
 
 El análisis OCR, las consultas de IA y la generación DOCX/PDF se registran en

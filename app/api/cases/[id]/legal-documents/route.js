@@ -33,6 +33,21 @@ const FIELD_LABELS = Object.fromEntries(PASE_FIELDS.map((field) => [field.fieldK
 // este candado cubre únicamente la ventana concurrente del mismo proceso.
 const pdfConversionLocks = new Map();
 
+function requiredFieldKeys(type) {
+  const selectedTypes = type === 'all' ? Object.keys(LEGAL_DOCUMENTS) : [type];
+  return [...new Set(selectedTypes.flatMap((item) => LEGAL_DOCUMENTS[item]?.required || []))];
+}
+
+async function persistedFieldCheck(caseId, type) {
+  const selectedTypes = type === 'all' ? Object.keys(LEGAL_DOCUMENTS) : [type];
+  if (selectedTypes.some((item) => !LEGAL_DOCUMENTS[item])) return { error: 'document_type_invalid' };
+  await ensurePaseFields(caseId);
+  const rows = await query('SELECT field_key AS fieldKey,value_json AS value FROM canvas_fields WHERE case_id=?', [caseId]);
+  const fields = Object.fromEntries(rows.map((row) => [row.fieldKey, json(row.value, '')]));
+  const missing = requiredFieldKeys(type).filter((fieldKey) => !String(fields[fieldKey] ?? '').trim());
+  return { fields, missing };
+}
+
 function downloadHeaders(filename, contentType, disposition = 'attachment', extra = {}) {
   const asciiName = filename.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7E]/g, '');
   return {
@@ -51,11 +66,8 @@ async function prepareDocuments(caseId, type) {
   const caseExists = (await query('SELECT id FROM cases WHERE id=?', [caseId]))[0];
   if (!caseExists) return { response: Response.json({ error: 'not_found' }, { status: 404 }) };
 
-  await ensurePaseFields(caseId);
-  const rows = await query('SELECT field_key AS fieldKey,value_json AS value FROM canvas_fields WHERE case_id=?', [caseId]);
-  const fields = Object.fromEntries(rows.map((row) => [row.fieldKey, json(row.value, '')]));
-  const required = [...new Set(selectedTypes.flatMap((item) => LEGAL_DOCUMENTS[item].required))];
-  const missing = required.filter((fieldKey) => !String(fields[fieldKey] ?? '').trim());
+  const persisted = await persistedFieldCheck(caseId, type);
+  const { fields, missing } = persisted;
   if (missing.length) {
     return { response: Response.json({ error: 'missing_fields', fields: missing.map((fieldKey) => FIELD_LABELS[fieldKey] || fieldKey) }, { status: 422 }) };
   }
@@ -206,6 +218,12 @@ async function enqueueLegalJob(request, { caseId, type, preview, refresh = false
   if (!allowedType) return Response.json({ error: 'document_type_invalid' }, { status: 400 });
   const caseRow = (await query('SELECT id,updated_at AS updatedAt FROM cases WHERE id=?', [caseId]))[0];
   if (!caseRow) return Response.json({ error: 'not_found' }, { status: 404 });
+  const persisted = await persistedFieldCheck(caseId, type);
+  if (persisted.error === 'document_type_invalid') return Response.json({ error: persisted.error }, { status: 400 });
+  if (persisted.missing.length) {
+    const fields = persisted.missing.map((fieldKey) => FIELD_LABELS[fieldKey] || fieldKey);
+    return Response.json({ error: 'missing_fields', fields, message: 'Completa: ' + fields.join(', ') + '.' }, { status: 422 });
+  }
   const job = await enqueueJob({
     type: 'legal_document_generation',
     payload: { caseId, type, preview, refresh },
